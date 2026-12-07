@@ -45,6 +45,9 @@ public class ExplorerWatcher : IHook
     // Explorer windows that already had a SHOW (UI thread only); only a window's first SHOW may be hidden.
     // ponytail: never pruned until explorer restarts (one nint per window); a reused HWND just skips the early hide.
     private readonly HashSet<nint> _shownHWnds = [];
+    // Last non-Explorer foreground window and its event time (UI thread only), to hand focus back while restoring
+    private nint _userForeground;
+    private uint _userForegroundAt;
     private DShellWindowsEvents_WindowRegisteredEventHandler? _windowRegisteredHandler;
 
     private string _defaultLocation = null!;
@@ -340,10 +343,24 @@ public class ExplorerWatcher : IHook
     }
     private void OnWindowEvent(nint hWinEventHook, uint eventType, nint hWnd, int idObject, int idChild, uint dwEventThread, uint dWmsEventTime)
     {
-        if (idObject != 0 || idChild != 0 || !WinApi.IsWindowHasClassName(hWnd, "CabinetWClass")) return;
+        if (idObject != 0 || idChild != 0) return;
+        if (!WinApi.IsWindowHasClassName(hWnd, "CabinetWClass"))
+        {
+            // A tab switch also reports Explorer's ShellTabWindowClass as foreground
+            if (eventType == WinApi.EVENT_SYSTEM_FOREGROUND && !Helper.IsFileExplorerTab(hWnd))
+                (_userForeground, _userForegroundAt) = (hWnd, dWmsEventTime);
+            return;
+        }
 
         if (eventType == WinApi.EVENT_SYSTEM_FOREGROUND)
         {
+            // Restore's tab commands (new tab, tab switch) make Explorer activate itself whenever it holds foreground
+            // rights, e.g. right after the user left it via Alt+Tab or the taskbar. Leaving a window takes input,
+            // so with no input since the user's window came up this switch is not theirs: hand focus back.
+            // ponytail: Explorer keeps those rights, so each later tab command can flash it again (1-2 frames).
+            if (_isRestoring && _userForeground != 0 && (int)(WinApi.GetLastInputTime() - _userForegroundAt) <= 0)
+                WinApi.RestoreWindowToForeground(_userForeground);
+
             // A new folder window gets FOREGROUND ~160ms before its SHOW, while still invisible. The out-of-context SHOW
             // arrives once it is already on screen (a frame or the open animation shows), so hide it here already.
             if (_isForcingTabs && !WinApi.IsWindowVisible(hWnd) && !_shownHWnds.Contains(hWnd) && !_processedHWnds.ContainsKey(hWnd))
@@ -633,6 +650,8 @@ public class ExplorerWatcher : IHook
         }
         finally
         {
+            // The FOREGROUND event of the last tab command reaches the UI thread asynchronously: keep it covered
+            await Task.Delay(500);
             _isRestoring = false;
         }
     }

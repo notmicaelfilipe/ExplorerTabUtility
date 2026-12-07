@@ -75,6 +75,19 @@ public static class WinApi
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetForegroundWindow(nint hWnd);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO { public uint cbSize, dwTime; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    /// <summary>Tick count (GetTickCount ms) of the last user input; now if unknown.</summary>
+    public static uint GetLastInputTime()
+    {
+        var info = new LASTINPUTINFO { cbSize = 8 };
+        return GetLastInputInfo(ref info) ? info.dwTime : (uint)Environment.TickCount;
+    }
+
     [DllImport("user32.dll")]
     public static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
 
